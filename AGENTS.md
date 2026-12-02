@@ -1,175 +1,144 @@
 # Working on Bato
 
-## Owner priorities (non-negotiable)
+Bato (`bato-engine`, Rust 1.89+, `MIT OR Apache-2.0`) is an original, lossless,
+pure-Rust byte-oriented context-mixing compressor and directory archiver with
+bounded multicore execution and optional GPU byte-filter acceleration.
+
+## Non-negotiable priorities
 1. **Order: compressed size > decompression time > compression time.** The
-   higher goal wins every conflict. No size loss for speed; no slower
-   decoding for faster encoding.
-2. **One mode, always the strongest.** No fast/balanced/selectable modes,
-   profiles, or header fields and options that can hold only one value.
-3. **Best size and best decompression time** against every tested
-   competitor. Target: smaller than paq8px at its strongest setting;
-   decompression as fast as possible, ZIP speed as the aspiration. Speed
-   work goes to decoding first and never costs size.
-4. **Report honestly:** name the competitor, data and margin of every loss.
-   Never claim an unmeasured win.
+   higher goal wins every conflict. No size loss for speed; no slower decoding
+   for faster encoding. *(Exception: commit `593e3ce` 4-stream auto split is an
+   owner-approved trade; do not revert or extend it without owner confirmation.)*
+2. **One mode, always the strongest.** No fast/balanced presets, quality flags,
+   or header fields that hold only one value.
+3. **Target:** smaller than `paq8px` at its strongest setting (`-12L -lstmlayers=5`)
+   and decoding as fast as possible (ZIP speed aspiration). Speed work targets
+   decompression first and never costs size.
+4. **Honest reporting:** name competitor, workload, settings, and exact margin
+   for every win, tie, loss, or failure. If unmeasured, say `"not measured"`.
 
-## Repo map
-- `src/main.rs` CLI only · `src/lib.rs` public API · `src/core/types.rs`
-  format constants, options, errors.
-- `src/core/frame.rs` stream framing · `archive.rs` directory catalogue ·
-  `codec.rs` memory admission and worker pool · `safe_fs/` anchored output
-  and staged extraction · `memory/` budgets and platform probes.
-- `src/core/cm/` model: `predictor.rs` ensemble, `models/` experts
-  (order, word, match, record, neighbours, stride, rows), `mixer.rs`, `apm.rs`,
-  `isse.rs`, `simd.rs` kernels, `segment.rs` chunk coding, `x86.rs`
-  transform.
-- `src/core/cm/profile.rs` step timing behind `bato --timing`;
-  `scripts/ablate.py` size cost of each model step. Use both before keeping or
-  adding a step: its time share against its size gain.
-- `docs/format.md` wire format · `docs/benchmark-iterations.md` measurement
-  procedure · `scripts/` benchmark tooling and its tests.
+## Engine invariants
+- **Pure Rust & clean-room provenance:** Never invoke another compressor inside
+  Bato (external archivers and `tar` belong only in `scripts/`). Never copy
+  GPL (`paq8px`, `cmix`) or proprietary/reverse-engineered (`RAR`, `KGB`) code.
+  Implement only public, unencumbered algorithms originally and cite the source
+  in each module's `//! Provenance:` header.
+- **Universal byte archiver:** Accept arbitrary regular-file bytes (empty,
+  invalid UTF-8, already compressed, encrypted, unknown). Never route, transform,
+  or reject by filename, extension, MIME type, or magic signature. Every
+  transform keeps the raw fallback and counts metadata + CPU cost.
+- **Deterministic integer-only CM:** `src/core/cm/` is strictly integer-only
+  (enforced by `cm_sources_are_integer_only` in `src/core/cm/mod.rs`) — no
+  floats, clocks, RNG, or hash-map/thread-order nondeterminism. Any machine
+  decodes any archive. Segment count may follow worker count.
+- **Safety & cross-OS native feel:** Preserve CRC32C chunk/stream checksums,
+  SHA-256 identities, bounded memory/output limits (`--threads 0 --memory-budget auto`
+  = all CPUs, 90% usable RAM, 10% headroom), `safe_fs/` traversal/symlink/device
+  guards, staged atomic extraction, portable paths across Linux/macOS/Windows
+  (`docs/format.md`), and crisp CLI diagnostics without silent filename changes.
+- **Format & compatibility:** Currently writes format `1.25` and decodes
+  `1.22..=1.25` (`src/core/types.rs`, `tests/supported_versions.rs`).
+  `src/core/cm/primer.bin` is normative. Development mode permits breaking
+  format changes: bump `VERSION_MINOR`, update `docs/format.md` and
+  `tests/supported_versions.rs`, and reject unsupported versions clearly.
+- **Universal GPU contract:** Default Cargo features (`cuda`, `hip`,
+  `level-zero`, `metal`, `wgpu`) + CPU fallback with `--compute auto` produce
+  one executable per OS/arch (enforced by `scripts/check_universal_features.py`).
+  Gate any new GPU work on measured size or decode wins with byte-identical
+  output; remove GPU code that cannot show benefit.
 
-## Engine
-- Pure Rust; never call another compressor inside Bato (competitors and tar
-  only in benchmark tooling).
-- No proprietary code or algorithms: nothing from closed-source, patented,
-  licence-restricted or reverse-engineered compressors (e.g. RAR, KGB
-  internals), and no code whose licence is incompatible with
-  `MIT OR Apache-2.0` (e.g. copying GPL paq8px/cmix source). Use only ideas
-  from public, unencumbered descriptions (papers, books, public-domain
-  specifications), implement them originally, and name the source in the
-  module's `Provenance:` header. Dependencies must be permissively licensed.
-- Universal byte archiver: accept any regular-file contents (empty, invalid
-  UTF-8, compressed, encrypted, unknown formats). Never choose a codec, or
-  reject input, by name, extension, MIME type or signature. Decisions follow
-  byte patterns and bounded costs; transforms keep the raw fallback and
-  count their metadata and CPU in selection.
-- Streams and directory archives are told apart by the header flag, never a
-  suffix. Default output names keep the complete source name. No silent
-  filename conversion; portable path restrictions live in `docs/format.md`.
-- Incompressible data is stored raw with bounded overhead; never claim every
-  input shrinks.
-- The model is integer only (enforced by `cm_sources_are_integer_only`): no
-  RNG, clocks, floats, hash-map order or scheduling-dependent results, so any
-  machine decodes any archive. Pseudo-random values come only from fixed-seed
-  integer hashes. Archive bytes are not required to be identical across
-  machines or thread counts: the automatic segment count follows the worker
-  count.
-- Keep checksums, bounded memory and output, path, symlink and device-file
-  safety, and staged extraction.
-- Multicore: independent segments run on all admitted workers. No GPU path
-  unless it is measured to improve size or decoding with identical bytes.
-- Development mode: no backward compatibility. Break the format freely, bump
-  the version in `src/core/types.rs`, update `docs/format.md`, and reject
-  unsupported data clearly. Delete legacy decoders and compatibility tests.
+## Ownership map
+- `src/main.rs` — CLI arg parsing, library invocation, and formatted output only.
+- `src/lib.rs` — Public crate API surface.
+- `src/core/types.rs` — Format constants (`VERSION_*`, limits), options, `BatoError`.
+- `src/core/frame.rs`, `codec.rs`, `checksum.rs`, `recovery.rs`, `jobs.rs` —
+  Framing, worker/memory admission, CRC32C, salvage indexes, checkpoint/resume.
+- `src/core/archive.rs`, `src/core/archive/` — Directory catalogue, grouping,
+  `fragments.rs` cross-file reuse, selective/encrypted/split/parity managed archives.
+- `src/core/cm/` — Integer-only context-mixing engine: `predictor/`, `models/`,
+  `deflate/`, `segment.rs`, `primer_cache.rs`, `raw_noise.rs`, `mixer.rs`,
+  `apm.rs`, `isse.rs`, `simd.rs`, `x86.rs`, `filters.rs`, `lz.rs`, `huffman.rs`,
+  `ans.rs`, `numbers.rs`, `spatial.rs`, `profile.rs`, `primer.bin`.
+- `src/core/gpu/`, `src/core/gpu_cpu.rs`, `native/`, `build.rs` — GPU filter
+  scheduler, CUDA/wgpu/native backends, C ABI header and SDK shaders.
+- `src/core/memory/`, `src/core/safe_fs/` — OS memory probes, admission budgets,
+  anchored safe extraction.
+- `scripts/` — Stdlib-only Python testing, ablation, corpus, and benchmarking
+  harness (`run_tests.py`, `ablate.py`, `check_universal_features.py`,
+  `download_corpus.py`, `benchmark_suite.py`, `compare_benchmarks.py`,
+  `benchmark_bato_table.py`, `bato_tools/`, `tests/`).
+- `docs/`, `docs/wiki/`, `README.md`, `REQUIREMENTS.md` — Specs, wiki, validation logs.
 
-## Resources
-- Default runs use `--threads 0 --memory-budget auto` (all CPUs, 90% of
-  usable RAM, 10% headroom). Benchmarks resolve and record these once;
-  `--resume` keeps them. Explicit limits are only for labelled controlled
-  tests.
-- Competitors get identical CPU and process limits, and every run needs
-  enough independent work for its workers. Segment geometry changes are a
-  different configuration; report them, never substitute them silently.
+## Execution discipline (anti-loop & token efficiency)
+- **Scope lock:** Edit only files required by the task or swarm brief. Do not
+  refactor unrelated modules, reformat untouched files, or add unrequested features.
+- **Failure circuit breaker:** Never retry the same failing command or hypothesis
+  more than twice. After 2 failures, stop, diagnose root cause from error output
+  or source, and either change approach or escalate/re-plan.
+- **Search & read budgets:** Use targeted search (`rg`) before reading; read only
+  relevant line slices (never dump whole `docs/validation.md` or 1,000+ line
+  files blindly); never re-read unchanged files.
+- **Tiered verification (never loop passing gates):**
+  - *Tier 0 (inner loop):* Narrow unit/integration test for the touched module.
+  - *Tier 1 (pre-handoff):* `cargo fmt --all -- --check`,
+    `python3 scripts/check_universal_features.py`,
+    `cargo clippy --release --all-targets --locked -- -D warnings`, targeted tests.
+  - *Tier 2 (final gate, run once before commit/handoff):*
+    `cargo test --locked && cargo test --release --locked && cargo build --release --locked`,
+    `python3 -m unittest discover -s scripts/tests -p 'test_*.py'`,
+    `python3 scripts/run_tests.py --self-contained --bato-bin target/release/bato --timeout 180`.
+  - Skip re-running a gate that already passed with no subsequent edits to its inputs.
+- **Multi-agent & swarm protocol:** Use Planner → Workers → Verifier. Give each
+  worker disjoint owned paths and `workspace: "share"` when editing concurrently.
+  Run `@verifier` (read-only, fresh context, different/stronger model) before
+  accepting changes. Keep reports under 15 lines with repo-relative `path:line`
+  citations and real command output.
 
-## Workflow
-1. Read the code and `docs/format.md` first. Find the largest measured gap,
-   profile it, and make one focused change.
-2. Iterate on the frozen development manifest (Canterbury; Calgary is
-   held out; see `docs/benchmark-iterations.md`). Pilot files of at most
-   2 MiB each and at most 8 MiB in total, whole files only.
-3. Pass the gates below, then benchmark the candidate against the previous
-   best on identical hardware and settings.
-4. Keep a change only for a measured useful gain: compare the exact encoded
-   bytes and the extra compression and decompression CPU, and record the
-   regressions. A pure refactor must keep archives byte-identical.
-5. Commit and push each retained, verified improvement to `main` before the
-   next experiment, against the expected current `main` SHA, preserving
-   concurrent changes and file modes. Never force-push. Record source and
-   binary identities and accepted run IDs in the ignored checkpoint.
-   Rejected experiments stay off `main`: no feature flags or options for
-   inferior variants.
-6. Full evaluation only after the gates pass: frozen and held-out
-   manifests, `--mode rigorous --warmups 1 --repetitions 5` (large cases via
-   `--large-warmups`/`--large-repetitions`). First compare the manifest's
-   paths, file counts and bytes with the intended set; set directory caps
-   explicitly; label reduced coverage as partial.
-7. If blocked by the environment: checkpoint the source and binary
-   identities, commands, results and the next step; say the goal is
-   incomplete. Don't loop on setup.
+## Code craft, modularity & dependency minimalism
+- **Dependency minimalism:** Prefer Rust stdlib and existing workspace crates
+  over new dependencies; `scripts/` is strictly Python stdlib-only. Any new Rust
+  crate must be `MIT OR Apache-2.0`-compatible and keep `Cargo.lock` locked.
+- **DRY, KISS, YAGNI:** Encoder and decoder share one model path
+  (`Predictor::probability`/`observe`). Prefer plain functions/data over
+  single-use traits/generics. Delete dead/commented code, unused deps, stale
+  tests, and stale docs cleanly; no `#[allow(dead_code)]`, no unused parameters,
+  no feature flags for inferior variants. Test-only code lives under `#[cfg(test)]`.
+- **Modularity (avoid god files):** Single responsibility per module, target
+  <= ~800 lines. Do not grow existing oversized files (`cm/segment.rs`, `main.rs`,
+  `archive.rs`, `archive/managed.rs`, `frame.rs`); extract cohesive submodules
+  when adding behavior.
+- **Rust hygiene:** <= 4 parameters per function (else struct); enums/newtypes
+  instead of boolean flags or bare ints/strings; named `const`s with units and
+  rationale; nesting <= 3 (return early); no mutable globals (only exception:
+  test heap observer in `src/core/diagnostics.rs`); no `dyn Any` control flow;
+  no `unwrap`/`expect` on input-dependent library paths; every `unsafe` block
+  requires a `// SAFETY:` comment and scalar parity test; never discard `Result`
+  (`let _ =`, `.ok()`, `unwrap_or_default()`) without a same-line reason comment.
+  Mutating methods declare mutation; getters/`Display`/`Drop` do no I/O.
 
-### Gates
-```bash
-cargo fmt --check && cargo clippy --release --all-targets
-cargo test --release
-python3 -m unittest discover -s scripts/tests
-python3 scripts/run_tests.py --bato-bin target/release/bato --timeout 180
-```
-Scalar/SIMD parity tests are part of `cargo test`. Correctness fixtures
-cover misleading names, all byte values, empty and duplicate files, nested
-compressed data and mixed trees, checking exact bytes and structure.
-For a refactor, also build the previous `main` as a reference, compress the
-development files with both binaries and `cmp` every archive.
+## Done means (and git workflow)
+- Appropriate verification tier passes (Tier 2 before committing); pure refactors
+  also prove byte-identical archives via `cmp` against a reference build.
+- Performance/size changes are retained only for measured useful gains (exact
+  encoded bytes + encode/decode CPU) with regressions recorded.
+- Commit and push each verified, retained improvement to the active branch / `main`
+  against the expected remote SHA, preserving concurrent changes and file modes.
+  In a swarm, **only the coordinator commits and pushes** after `@verifier [accepted]`.
+- Record source/binary identities and accepted run IDs in ignored directories
+  (`artifacts/`, `multi_corpus/`, `scratch/`).
 
-## Benchmarking
-- Use only `scripts/download_corpus.py`, `scripts/benchmark_suite.py` and
-  `scripts/compare_benchmarks.py`; extend them rather than adding parallel
-  tools. Don't re-download verified data.
-- Freeze dataset identities, hashes, roles and settings before evaluating:
-  `--list-workloads > …frozen.json`, then `--frozen-workloads`. Duplicates
-  of development data are not independent held-out evidence.
-- Competitors (paq8px, paq8l, zpaq, cmix, nncp, KGB, 7z, ZIP, RAR, xz, zstd,
-  gzip, LZ4, bzip2 where available): preflight with `--check-tools`, record
-  versions, and use the strongest supported profile (`--profile high`;
-  paq8px runs `-12L -lstmlayers=5`). Record resource-limited PAQ settings
-  explicitly; never substitute a lower level silently. GPU competitors
-  (`--nncp-cuda`) are a separate hardware track.
-- Run each competitor once per workload, profile, track, hardware and limits
-  as a baseline campaign; then reuse it with `compare_benchmarks.py
-  --competitor-run` while only Bato changes, reporting its run ID and date.
-  Never copy stored observations into new trials or present them as fresh.
-- During development run `benchmark_suite.py --codecs bato` only.
-- Verify every restored file and directory; delete temporary archives and
-  extraction trees but keep their measurements. Unavailable tools, failures,
-  timeouts and zero-exit partial archives are failures, not Bato wins
-  (`--allow-unavailable` records them as such).
-- Record size and ratio, compression and decompression wall and CPU time,
-  throughput, process-tree RAM, hardware, failures and uncertainty. VRAM,
-  energy and I/O only where instruments are reliable; otherwise "unknown".
-- Keep single-worker and all-worker runs (`--bato-modes cpu1,cpu`), native
-  and common-tar tracks separate; every setting goes in the run identity.
-  The tar track packages exactly the frozen members, revalidates after
-  packaging, rejects changed native inventories and keeps hidden files.
-  Nothing else may run during timed trials.
-- Report wins, ties, losses and uncertain results per workload and metric,
-  for one declared Bato configuration; never combine the best metrics from
-  different runs.
-- Datasets, reports, databases, binaries and checkpoints live in ignored
-  directories. Keep live scratch (`--scratch-dir`) outside synced folders;
-  mirror evidence with `--checkpoint-dir`.
+## Never
+- Never force-push, rebase/merge unrelated branch histories, or commit datasets,
+  binaries, checkpoints, or SQLite databases outside ignored paths.
+- Never claim an unmeasured gain, silently alter segment geometry/profiles, or
+  treat unavailable/timed-out competitors as Bato wins.
+- Never edit files outside your owned paths or loop on blocked environment setup
+  (checkpoint state and report the block instead).
 
-## Code quality (DRY, KISS, YAGNI)
-- One implementation per rule, constant and format detail; the encoder and
-  decoder share one model path (`Predictor::probability`/`observe`). Prefer
-  plain functions and data to single-use traits and generics. Build nothing
-  speculative.
-- Delete dead and commented-out code; no `#[allow(dead_code)]` and no unused
-  parameters. Test-only code is `#[cfg(test)]`.
-- Modules have one responsibility and stay under about 800 lines.
-- At most four parameters (otherwise use a struct); no boolean flag
-  parameters (use an enum); enums and newtypes instead of bare integers and
-  strings.
-- Named `const`s with unit and reason: format constants in `types.rs` or the
-  owning module, model tuning at the top of its model.
-- Nesting at most three levels; return early.
-- No mutable globals (only exception: the test heap observer in
-  `src/core/diagnostics.rs`). No `dyn Any` control flow. No
-  `unwrap`/`expect` on input-dependent library paths.
-- Every `unsafe` block has a `// SAFETY:` comment. SIMD and pointer code also
-  needs a test against the scalar or safe reference.
-- Never discard errors silently (`let _ =`, `.ok()`, `unwrap_or_default()`)
-  without a comment on that line saying why.
-- Methods that mutate say so in their name or docs. Getters, predicates,
-  `Display` and `Drop` do no I/O and no unrelated mutation.
-- `src/main.rs` only parses arguments, calls the library and prints.
-- Fix violations in code you touch; record larger ones as follow-up work.
+## On-demand skills (`.agents/skills/`)
+Load the matching skill before starting specialized work:
+- `bato-cm-optimization` — CM model, transforms, SIMD, profiling (`--timing`), ablation (`ablate.py`).
+- `bato-benchmarking` — Frozen corpora, competitor baselines, SQLite DB, comparison tables.
+- `bato-verification` — Full Tier 0/1/2 test ladder, feature-matrix CI parity, native ABI & `cmp` checks.
+- `bato-gpu-native` — Universal GPU scheduler, CUDA PTX, wgpu, native HIP/Level Zero/Metal SDKs.
+- `bato-docs-wiki` — `docs/wiki/` code-wiki maintenance, `docs/format.md` sync, doc drift audits.
