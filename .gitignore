@@ -1,0 +1,7 @@
+/target/
+/artifacts/
+/data-research/
+*.bato
+*.tmp
+**/__pycache__/
+*.pyc
