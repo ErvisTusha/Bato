@@ -1,6 +1,6 @@
-# Bato Clean-Slate Architecture Blueprint (`neon` — Format 2.0)
+# Bato Clean-Slate Architecture Blueprint (`neon` — Format 2.0 / Enhanced AURA)
 
-> **Status:** Phase 1 Blueprint (Clean-Slate Anchor)  
+> **Status:** Phase 3 Complete — Architecture Locked from 7-Trial Phase 2 Evaluation; Entering Phase 4 Full Clean-Slate Build  
 > **License:** `MIT OR Apache-2.0` (clean-room pure Rust, zero GPL source inspection or porting)  
 > **Target Binary:** `bato` (`bato 0.9.0 (format 2.0)`)  
 
@@ -9,82 +9,93 @@
 ## 1. Non-Negotiable Priorities & Clean-Slate Boundary
 
 1. **Strict Priority Order:** **Compressed size > Decompression time > Compression time.**
-   - Target compressed size: beat `artifacts/baseline-main/bato` (`335,885 B` on frozen Canterbury) and close the gap toward `paq8px -12L -lstmlayers=5` (`300,270 B` historical `-9L` ref).
-   - Aspiration: dramatically faster decompression (eliminate fixed multi-second startup bottlenecks on small files, shrink decode-time overhead per bit via branchless SIMD/prefetching and specialized high-density fast paths where byte-identical or smaller).
-2. **Single Implicit Strongest Mode:** No `-1`..`-9`, `--fast`, `--balanced`, `--ultra`, or single-value profile flags. Every invocation uses the strongest complete lossless pipeline.
-3. **Universal Byte-Driven Archiver:** Handles arbitrary byte streams (text, binaries, already-compressed media, invalid UTF-8, empty files, nested archives). Model/transform selection depends strictly on **byte statistics and exact framed byte cost**—never file extension, MIME type, or filename heuristics. Incompressible data cleanly falls back to raw framed storage.
-4. **Clean-Room Boundary:** Zero code, models, framing, `AGENTS.md`, `.agents/skills/`, or `docs/wiki/` ported from `main` or other branches. Only `scripts/` measurement harnesses and `artifacts/baseline-main/bato` (external reference binary) are retained. Every Rust source file carries a `// Provenance: Clean-slate original implementation (MIT OR Apache-2.0).` header.
+   - Target compressed size: strictly beat `artifacts/baseline-main/bato` (`335,885 B` on frozen Canterbury; `9,929,633 B` on 20-file `real-dev`; `2,180,500 B` on `real-mixed-dir`) and `7z -mx9` / `xz -9e` across large files and mixed directories, while closing toward `paq8px -12L -lstmlayers=5`.
+   - Decompression speed target: `5×–150×` faster decode than `bato-main` via asymmetric decoding, multi-core segment/pool parallelism, AVX2/NEON SIMD, fast media specialists, and instant high-entropy movie bypass.
+2. **Single Implicit Strongest Mode:** No `-1`..`-9`, `--fast`, `--balanced`, `--ultra`, or selectable quality/algorithm flags. Every invocation runs the single strongest adaptive lossless pipeline.
+3. **Universal Byte-Driven Archiver:** Arbitrary byte streams and directory trees (text, CSS, JS, binaries, movies, audio, images, PDF, Office, invalid UTF-8, empty files, nested containers). Every decision uses byte statistics and exact verified round-trip byte cost—never extension, MIME type, or unverified magic dispatch.
+4. **Clean-Room Boundary:** Zero codec, model, GPU, framing, `AGENTS.md`, `.agents/skills/`, or `docs/wiki/` copied or ported from `main` or other branches. Every `.rs` source file carries `// Provenance: Clean-slate original implementation (MIT OR Apache-2.0).`.
 
 ---
 
-## 2. Zero Trust Threat Model & Security Invariants
+## 2. Locked Architecture — Enhanced AURA (Phase 2 Winner)
 
-Every input file, CLI archive, header field, varint, segment/chunk payload, directory manifest, recovery index, split volume manifest, and checkpoint state file is treated as **actively hostile**:
+Based on our 7-trial multi-domain Phase 2 evaluation (`HISTORY.md`), Bato Format 2.0 adopts **Enhanced AURA (Asymmetric Universal Residual Architecture)**, synthesizing the exact proven wins across all 7 trials while closing the 3 gaps exposed on Canterbury, PNG/PDF, and large multi-file directories:
 
-1. **Integer & Panic Safety:**
-   - Checked integer arithmetic (`checked_add`, `checked_mul`, `checked_sub`, `try_from`) on every offset, length, buffer allocation, segment count, and decoded-size field.
-   - Zero `unwrap()`, `expect()`, or unchecked slice indexing on untrusted input paths; all parse/decode errors return structured typed errors (`BatoError`).
-2. **Anti-OOM & Anti-Decompression-Bomb Caps:**
-   - Pre-flight admission checks enforce `--memory-budget` (default `90%` of usable system RAM, leaving `10%` headroom) before allocating model tables, segment buffers, or transform workspaces.
-   - Hard structural caps on frame headers, canonical varint encoding (reject non-minimal LEB128 / overflow), transform expansion ratios (e.g. bounded DEFLATE inflation), and archive catalog entry counts/string lengths.
-   - Streaming decoder enforces exact declared segment/chunk output bounds and aborts immediately if decoded byte counts diverge.
-3. **Mandatory Integrity Verification Before Publication:**
-   - Every chunk/segment payload verifies CRC32C (fast corruption detection) and whole-stream / catalog / manifest **SHA-256** before finalizing output.
-   - Encrypted archives (`--password-file`, `age`/ChaCha20-Poly1305 AEAD) authenticate headers, directory catalogs, and chunk extents prior to publishing any extracted byte.
-4. **Hostile Path & Filesystem Containment:**
-   - Reject traversal (`..`, `.`), empty segments, absolute paths, leading `/` or `\`, Windows drive prefixes, NUL bytes, and duplicate conflicting member paths.
-   - Reject symlinks, hardlinks (where unsafe/unsupported or tracked strictly as forbidden special files), FIFOs, sockets, and block/char device nodes on both archive creation and extraction.
-   - Never follow existing destination symlinks; write outputs to isolated temporary staging files/directories inside the destination parent or private temp workspace, and commit atomically only after full verification passes. On any failure, existing destination files remain untouched.
-5. **Memory & Unsafe Verification:**
-   - Every `unsafe` SIMD (`x86_64` AVX2) or optional GPU FFI function requires a `// SAFETY:` justification comment and a deterministic scalar/safe reference parity test verifying identical behavior on edge inputs.
+```mermaid
+flowchart TD
+    IN["Input File or Directory Tree"] --> SEC["Zero-Trust Validator (Path, Symlink, Cap, Budget)"]
+    SEC --> DIR{"Directory?"}
+    DIR -- Yes --> DEDUP["Whole-File SHA-256 + FastCDC Sub-File Dedup"]
+    DIR -- No --> ENT
+    DEDUP --> ENT["GPU / Multi-Core Byte-Entropy Gate"]
+    ENT -- "High-Entropy (Movies/Encrypted)" --> RAW["Raw-Store Framed Output (<0.05s)"]
+    ENT -- Compressible --> REC["Recursive Byte-Driven Unwrapper (depth <= 4)"]
+    REC --> SPEC["Media Specialists: 2D Image / JPEG DCT / PCM GAL / 2D Bilevel"]
+    REC --> POOLS["Homogeneous Solid Pools (Text, Binary, Recipes, Skeletons)"]
+    POOLS --> CORE{"Cost-Gated Segment Codec Selector"}
+    CORE --> LRZ["Global 64-256 MiB Long-Range LZ / Match Pre-Coder"]
+    LRZ --> FAST["AURA Fast Core: Grammar + K=8 Parallel SA-IS BWT + KL-Clustered 8-Lane SIMD rANS"]
+    LRZ --> PREC["AURA Precision Core: Self-Pruning Parallel Order 0..7 ISSE + Record 2..512 + Match + AVX2/GPU GRU CM"]
+    SPEC --> FRAME["Format 2.0 Framed Envelope (CRC32C + SHA-256 + Optional AEAD / Split RS Parity)"]
+    FAST --> FRAME
+    PREC --> FRAME
+    RAW --> FRAME
+```
+
+### Specific Phase 4 Upgrades Over `trial-g` Prototype
+1. **Canterbury Precision Upgrade (`372.7 KB` -> `< 335.9 KB`):** Upgrade `cm_aura` with `trial-a`'s deeper Order `0..7` 4-way 64B-aligned CMs + 4-stage ISSE (`1->2->3->4->6`), `trial-b`'s `kennedy.xls` exact record/period alignment (`13.0 KB` vs. `20.8 KB`), and tuned 2D bilevel (`ptt5` `< 22.5 KB`), while preserving self-pruning active-model header masks and multi-core AVX2 decode.
+2. **Global `64–256 MiB` Long-Range LZ / Match Pre-Coder (Fixes `-3.8 MB` Directory Gap vs. `7z`):** Scales rolling LZ/match window with available RAM (`<= 90%` budget) *across* solid directory pools and large files (`windows-everyday`, `macos-everyday`, `node-npm-everyday`, `antigravity-sample`, `typescript_large.js`) before BWT-KL-rANS / LZ-CM, eliminating the `4 MiB` BWT cross-file horizon limit.
+3. **Tighter PNG & PDF DEFLATE Recipe Coding (`-220+ KB` on `real-dev` & `real-mixed-dir`):** Improve RFC 1951 predictive LZ77 match-chain scoring (covering zlib levels `1..9`) so `kodim03.png` beats `bato-main` (`< 431 KB`) via `image2d` instead of raw fallback, and pool all multi-object PDF `/FlateDecode` + font + XRef streams into full-strength solid compression (`tracemonkey.pdf` `< 401 KB`).
 
 ---
 
-## 3. Hardware & Resource Utilization Design
+## 3. Zero Trust Threat Model & Security Invariants
 
-- **CPU & Threads (`--threads N`, default `0` = all logical cores):** Automatically uses all available logical CPUs for parallel segment compression/decompression and parallel independent transform trials within memory limits. Output bytes are **bit-identical** across all CPU architectures and thread counts (pure integer deterministic math; zero floating-point, RNG, or schedule-dependent state).
-- **RAM Budget (`--memory-budget auto|BYTES`, default `auto`):** Probes system usable RAM (Linux `/proc/meminfo` `MemAvailable` / cgroup limits) and caps total admitted working memory at **90%** (10% safety headroom margin). Tight budgets cleanly serialize segment trials or scale model memory within allowed caps without OOM crashes.
-- **GPU / VRAM Architecture (`--compute auto|cpu|gpu`):**
-  - Clean-slate compute capability probe detects available GPU devices and usable VRAM with a strict **10% headroom margin** (`90%` max allocation).
-  - **Strict Gating Rule:** GPU acceleration is enabled on default paths **only** when verified bit-identical to CPU scalar output AND measured faster on decode or smaller in archive bytes. On CPU-only hosts (such as the current 2-vCPU Colab host) or unsupported workloads, `--compute auto` transparently falls back to CPU (`--compute gpu` fails explicitly with a clear typed error when no GPU is present).
+Every file, archive, header, varint, segment/chunk payload, manifest, index, split volume, password file, and checkpoint file is treated as **actively hostile**:
+1. **Checked Integer Math & Zero Panics:** `checked_add`, `checked_mul`, `checked_shl`, `usize::try_from`, canonical minimal LEB128 varint decoding, and zero `unwrap()`/`expect()` on untrusted data paths.
+2. **Anti-OOM & Anti-Decompression-Bomb Caps:** Pre-flight allocation checks against `--memory-budget` (default `90%` usable RAM), `90%` free VRAM, and strict per-frame/total decompressed-size limits.
+3. **Mandatory Integrity Verification Before Publication:** Header + chunk CRC32C, stream/object SHA-256, and authenticated encryption tags (ChaCha20-Poly1305 / PBKDF2-HMAC-SHA256 or Scrypt-hardened KDF) verified **before** committing any output file.
+4. **Hostile Filesystem Confinement:** Reject `..`, `.`, empty path components, `/abs`, `\`, NUL bytes, Windows drive prefixes, duplicate member collisions, symlinks, hardlinks, FIFOs, sockets, and special devices on both `archive` and `extract`. Atomic staging in sibling temporary directories/files; untouched target on any error.
+5. **`unsafe` & Hardware Parity:** Mandatory `// SAFETY:` comment and unit test proving **bit-identical** scalar vs. AVX2 vs. GPU behavior on every `unsafe` or FFI path.
 
 ---
 
-## 4. User-Facing Archive & CLI Feature Parity Matrix
+## 4. Hardware & Resource Budget Architecture
 
-Derived from `artifacts/baseline-main/help.txt` and `scripts/run_tests.py` (`resolve_bato` compatibility contract preserved: `--help` includes `Pure Rust Bato`, `--segment-size`, `--chunk-size`; `--version` matches `bato X.Y.Z (format 2.0)`):
+- **CPU (`--threads N`, default `0` = all logical cores):** Deterministic ordered parallel execution across independent segments and homogeneous archive pools (`std::thread::scope`). Guaranteed **bit-identical output** for `1..N` threads (pure integer deterministic math, zero floats).
+- **RAM (`--memory-budget auto|BYTES`, default `auto`):** Reads OS usable RAM (`MemAvailable` + cgroup limits on Linux) and enforces a strict **90% cap** (`10%` safety headroom, safe minimum floor). Tight budgets automatically serialize workers and shrink hash/dictionary windows crash-free.
+- **GPU & VRAM (`--compute auto|cpu|gpu` + `--gpu-info`):**
+  - Pure-Rust dynamic OpenCL loader (`dlopen("libOpenCL.so.1")` / platform equivalents) with zero build-time C/GPU SDK dependency.
+  - Queries `CL_DEVICE_GLOBAL_MEM_SIZE` & `CL_DEVICE_MAX_MEM_ALLOC_SIZE`, enforcing a strict **90% VRAM cap**.
+  - Pure-integer deterministic OpenCL C kernels (`aura_entropy_screen`, `aura_ycc_med_2d`, `aura_bwt_bucket_hist`, `aura_gru_batch_matvec`).
+  - Transparently falls back to bit-identical multi-core AVX2/scalar CPU when 0 GPU devices are present (e.g., CPU-only hosts), and only dispatches GPU when verified bit-identical and faster.
 
-| Capability | CLI Syntax / Flags | Clean-Slate Requirements |
+---
+
+## 5. User-Facing Archive & CLI Feature Parity Matrix
+
+Preserves full `scripts/run_tests.py` & `scripts/bato_tools/codecs.py` compatibility (`--help` contains `Pure Rust Bato`, `--segment-size`, `--chunk-size`; `--version` matches `bato X.Y.Z (format 2.0)`):
+
+| Capability | CLI Syntax / Flags | Zero Trust Format 2.0 Implementation |
 |---|---|---|
-| **Single-File / Stdin** | `bato [-c] [FILE] [-o PATH] [-f]`, `-d`, `-t`, `-i` | Compress, decompress, verify integrity (`-t`), inspect metadata (`-i`); `-` stdin/stdout; atomic output staging; `-f` overwrite |
-| **Directory Archives** | `archive DIR -o ARCHIVE`, `extract ARCHIVE [MEMBER...] -o DIR` | Lossless tree capture (empty dirs, hidden/UTF-8/deep paths, zero-byte files, exact content dedup); selective extraction (`--` separator, exact member vs directory prefix) |
-| **In-Place Archive Edits** | `add ARCHIVE PATH... [-f]`, `remove ARCHIVE MEMBER...` | Atomic generation replacement; duplicate rejection without `-f`; hostile path rejection; preserve archive integrity on failure/FS limit |
-| **Zero-Scratch Listing** | `list ARCHIVE [--json] [--password-file F \| --public-only]` | Read catalog directly without extracting payloads or requiring `TMPDIR`; JSON schema `[{"path": ..., "size": int\|null}]` |
-| **Archive Diff** | `diff ARCHIVE ARCHIVE_OR_DIR [--json]` | Detect added, removed, content-changed (even same-size via SHA-256), and file/dir type changes |
-| **Embedded Index** | `archive DIR --indexed [-o ARCHIVE] [--password-file F]` | Single-file indexed envelope enabling selective extraction decoding only required segments; works with encryption |
-| **External Salvage Index** | `recovery-index ARCHIVE -o INDEX`, `recover ARCHIVE --index INDEX -o DIR` | Authenticated salvage index; reconstructs intact segments from damaged archives while rejecting tampered indices |
-| **Authenticated Encryption** | `--password-file FILE`, `--protect MEMBER` (repeatable), `--public-only` | Full-archive encryption (`--password-file`) or selective subtree protection keeping public catalog readable under `--public-only` |
-| **Split Volumes & Parity** | `--split-size BYTES`, `--parity`, `--parity-volumes N`, `repair-split ARCHIVE -o PATH`, `health ARCHIVE [--json]` | Fixed-size volume parts + Reed-Solomon parity volumes; detect healthy/degraded/repairable/unrecoverable; repair missing/corrupt parts |
-| **Checkpoints & Resume** | `--checkpoint DIR`, `--resume DIR`, `--pause-file FILE`, `--pause-after-segments N`, `--progress`, `job-status DIR` | Crash-safe / pause-able segment checkpoints with exclusive file lock (`flock`), source-change validation, encrypted private checkpoint state when password-protected, and selective-extract binding |
-| **Geometry & Diagnostics** | `--segment-size BYTES`, `--chunk-size BYTES`, `--threads N`, `--memory-budget auto\|BYTES`, `--compute auto\|cpu\|gpu`, `--stats`, `--timing` | Power-of-2 segment (`64 KiB`–`1 GiB`) & chunk (`4 KiB`–`1 MiB`) controls; `--stats` and `--timing` outputs never alter compressed bytes |
+| **Single-File / Stdin** | `bato [-c] [FILE] [-o PATH] [-f]`, `-d`, `-t`, `-i` | Compress, decompress, integrity test (`-t`), inspect (`-i`), `-` stdin/stdout, atomic staging |
+| **Directory Archives** | `archive DIR -o ARCHIVE`, `extract ARCHIVE [MEMBER...] -o DIR` | Lossless tree (empty dirs, dotfiles, UTF-8, mode bits, dedup, FastCDC); selective extraction + `--` |
+| **In-Place Mutations** | `add ARCHIVE PATH... [-f]`, `remove ARCHIVE MEMBER...` | Atomic rewrite; duplicate guard without `-f`; hostile path/symlink rejection; safe on disk-full |
+| **Zero-Scratch Listing** | `list ARCHIVE [--json] [--password-file F \| --public-only]` | Reads catalog directly without payload extraction or `TMPDIR`; JSON `[{"path": ..., "size": int\|null}]` |
+| **Archive Diff** | `diff ARCHIVE ARCHIVE_OR_DIR [--json]` | Reports added, removed, SHA-256 content-changed, and file/dir type changes |
+| **Embedded Index** | `archive DIR --indexed [-o ARCHIVE] [--password-file F]` | `BAI2` / `BAE2` indexed envelope enabling selective segment decode |
+| **External Salvage Index** | `recovery-index ARCHIVE -o INDEX`, `recover ARCHIVE --index INDEX -o DIR` | `BAR2` authenticated salvage index; recovers intact segments from damaged archives, rejects tampered indices |
+| **Authenticated Encryption** | `--password-file FILE`, `--protect MEMBER` (repeatable), `--public-only` | Pure-Rust ChaCha20-Poly1305 AEAD + KDF; full encryption or selective member protection with public catalog |
+| **Split Volumes & Parity** | `--split-size BYTES`, `--parity`, `--parity-volumes N`, `repair-split ARCHIVE -o PATH`, `health ARCHIVE [--json]` | Fixed-size volume parts + GF(256) Reed-Solomon parity volumes; health reporting & missing/corrupt part repair |
+| **Checkpoints & Resume** | `--checkpoint DIR`, `--resume DIR`, `--pause-file FILE`, `--pause-after-segments N`, `--progress`, `job-status DIR` | Crash-safe segment checkpoints with `flock` exclusive lock, source-change validation, encrypted private job state |
+| **Controls & Diagnostics** | `--segment-size`, `--chunk-size`, `--threads`, `--memory-budget`, `--compute`, `--gpu-info`, `--stats`, `--timing` | Power-of-2 segment/chunk sizing; deterministic diagnostics that never alter compressed bytes |
 
 ---
 
-## 5. Wire Format Overview (Format 2.0 — Clean Slate)
+## 6. Milestone Roadmap
 
-To be finalized with exact binary layout in `docs/format.md` after Phase 2 winner selection:
-- **Stream Envelope:** Fixed magic `BATO` + Version `2.0` + canonical LEB128 varints + strict segment/chunk table + per-chunk CRC32C + stream SHA-256 footer.
-- **Directory Catalog & Indexed / Encrypted / Split Wrappers:** Distinct clean-slate versioned headers (`BAI2` indexed plain, `BAE3` indexed/selective encrypted, `BAR3` authenticated recovery index, `BAS2` split manifest, `BAJ3` job checkpoint), all authenticated before publishing bytes.
-
----
-
-## 6. Phase 2 Trial Plan & Milestone Roadmap
-
-1. **Phase 2 — Bounded Parallel Algorithm Trials (3 Isolated Worktrees):**
-   - **Trial A (`trial-cm-nibble`):** Clean-slate high-order bitwise CM with adaptive pre-warmed compact state map (eliminating slow multi-second primer startup via compact embedded prior table or fast adaptive warmup), 4-way match model, record/stride/2D-row experts, ISSE + 2-layer logistic mixer + AVX2 integer SIMD + reversible x86/DEFLATE/delta/spatial transforms.
-   - **Trial B (`trial-cm-lstm` / `trial-hybrid`):** Context-mixing + online integer-quantized byte/bit recurrent/gated predictor + multi-scale match/sparse context maps + structural transforms (targeting `kennedy.xls`, `ptt5`, and prose).
-   - **Trial C (`trial-fast-cm`):** Lightweight fast-decode architecture (adaptive byte/nibble prediction + LZ77/ROLZ pre-coder + fast bit refinement) testing whether decode speed can jump 5–10× without exceeding `335,885 B`.
-   - Measure **strictly serially** on frozen Canterbury pilot set (`2,810,784 B`) against `artifacts/baseline-main/bato` (`335,885 B`). Pick winner strictly on bytes + decode speed.
-2. **Phase 3 — Fresh `AGENTS.md`, `.agents/skills/`, & Initial Docs/Wiki:** Author fresh customization rules, skills, `CHANGELOG.md`, `docs/format.md`, `docs/wiki/`.
-3. **Phase 4 — Clean-Slate Build & Milestone A:** Build full clean-slate `bato` (codec, Zero Trust framing/FS, full CLI parity, CPU/RAM/GPU scheduler) with parallel swarm workers, pass every verification gate, beat/match `baseline-main` on Canterbury.
-4. **Phase 5 — Milestone B (Up to 8 Focused Optimization Cycles) & Final Rigorous Evaluation:** Iterative size/decode improvements (no size regressions), ending with `--mode rigorous --warmups 1 --repetitions 5` on frozen Canterbury + strictly held-out Calgary.
+- **Phase 0–2 (Complete):** Baseline `main` snapshot (`c5db485`), 5-branch read-only audit, 7 clean-slate prototypes (`trial-a`..`trial-g`) benchmarked across Canterbury, `real-dev` (+ movies/CSS/JS), `real-mixed-dir`, and `real-large` (9 files + 6 everyday trees).
+- **Phase 3 (Complete):** Fresh `AGENTS.md`, 5 workspace skills under `.agents/skills/`, updated `BLUEPRINT.md`, `CHANGELOG.md`, `docs/format.md`, `docs/benchmark-iterations.md`, and `docs/wiki/`.
+- **Phase 4 — Milestone A (Next):** Full clean-slate `bato` (`0.9.0`, Format `2.0`) build via disjoint swarm workers (core Enhanced AURA engine, Zero Trust framing/crypto/RS-parity/archive/checkpoint/CLI, stress & parity test suites), passing every verification gate (`cargo fmt`, `clippy`, `test`, `scripts/tests`, `scripts/run_tests.py`, serialized Canterbury + real-data benchmarks matching/beating `bato-main`), pushed to `origin/neon`.
+- **Milestone B (Bounded Optimization):** Up to 8 evidence-driven cycles (`<= 0` byte regression on speed work; stop early if target met or 3 consecutive cycles `< 0.1%` size gain & `< 5%` decode speedup).
+- **Final Evaluation:** One serialized rigorous run (`--mode rigorous --warmups 1 --repetitions 5`) on frozen Canterbury and strictly held-out Calgary, recorded honestly in `HISTORY.md` and `CHANGELOG.md`, and pushed to GitHub.
