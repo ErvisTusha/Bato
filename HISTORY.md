@@ -82,4 +82,5 @@ Audited all five branches (`main`, `claude/focused-faraday-t2c712`, `codex/bato-
 1. **Working Branch:** All clean-slate development and verified milestone commits land on branch `neon`; `main` remains untouched at `c5db485` as the baseline anchor.
 2. **Format Version:** Clean break to **Format 2.0** (no legacy Format 1.x wire compatibility).
 3. **Measurement Tooling Verification:** Carried over `scripts/` onto `neon` and added `--self-contained` to `scripts/run_tests.py`. `python3 -m unittest discover -s scripts/tests` passed `145` tests (`3` skipped on unavailable/corpus gates, `1` expected error in `test_ablate.py` awaiting Phase 4 `src/`).
-4. **Push Readiness:** Checked non-interactive push (`GIT_TERMINAL_PROMPT=0 git push --dry-run origin neon`): pending credential check recorded below.
+4. **Push Readiness:** Checked non-interactive push (`GIT_TERMINAL_PROMPT=0 git push --dry-run origin neon`): failed with `fatal: could not read Username for 'https://github.com': terminal prompts disabled`. No GitHub credentials (`gh` / SSH key / PAT) are configured in this runtime, so remote push is deferred until credentials are supplied; verified milestones are committed locally on `neon`.
+
